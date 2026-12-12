@@ -1,5 +1,5 @@
 """Кнопки в Telegram: Сегодня / Завтра / Послезавтра / любая дата.
-Запускается из GitHub Actions каждые 5 минут и ~4.5 минуты слушает Telegram."""
+Отвечает всем, кто написал боту. Запускается из GitHub Actions каждые 5 минут."""
 import os
 import re
 import sys
@@ -22,14 +22,16 @@ MENU = {
     "resize_keyboard": True,
 }
 
+_cache = {}  # дата -> (время, пары): чтобы не гонять браузер для одной и той же даты
+
 
 def api(method: str, **params):
     r = requests.post(API + method, json=params, timeout=40)
     return r.json()
 
 
-def send(text: str, markup=None):
-    params = {"chat_id": sb.CHAT_ID, "text": text}
+def send(chat_id, text: str, markup=None):
+    params = {"chat_id": chat_id, "text": text}
     if markup:
         params["reply_markup"] = markup
     api("sendMessage", **params)
@@ -39,21 +41,31 @@ def today() -> dt.date:
     return dt.datetime.now(sb.MSK).date()
 
 
-def answer_date(d: dt.date):
-    send(f"⏳ Ищу расписание на {d:%d.%m.%Y}...")
+def get_pairs(d: dt.date):
+    key = f"{d:%d.%m.%Y}"
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    pairs = sb.fetch(key)
+    _cache[key] = (time.time(), pairs)
+    return pairs
+
+
+def answer_date(chat_id, d: dt.date):
+    send(chat_id, f"⏳ Ищу расписание на {d:%d.%m.%Y}...")
     try:
-        pairs = sb.fetch(f"{d:%d.%m.%Y}")
+        pairs = get_pairs(d)
     except Exception as e:
         print("Ошибка fetch:", e, file=sys.stderr)
-        send("Не получилось открыть сайт расписания, попробуй ещё раз чуть позже.", MENU)
+        send(chat_id, "Не получилось открыть сайт расписания, попробуй ещё раз чуть позже.", MENU)
         return
     if pairs:
-        send(sb.format_msg(d, pairs), MENU)
+        send(chat_id, sb.format_msg(d, pairs), MENU)
     else:
-        send(f"На {d:%d.%m.%Y} пар не найдено (или расписание ещё не выложено).", MENU)
+        send(chat_id, f"На {d:%d.%m.%Y} пар не найдено (или расписание ещё не выложено).", MENU)
 
 
-def date_picker():
+def date_picker(chat_id):
     t = today()
     days = [t + dt.timedelta(days=i) for i in range(14)]
     rows, row = [], []
@@ -64,7 +76,7 @@ def date_picker():
             row = []
     if row:
         rows.append(row)
-    send("Выбери дату (или напиши её, например 15.12):", {"inline_keyboard": rows})
+    send(chat_id, "Выбери дату (или напиши её, например 15.12):", {"inline_keyboard": rows})
 
 
 def parse_date(text: str):
@@ -84,31 +96,36 @@ def parse_date(text: str):
 def handle(u: dict):
     cq = u.get("callback_query")
     if cq:
-        if str(cq["message"]["chat"]["id"]) != str(sb.CHAT_ID):
-            return
+        chat_id = cq["message"]["chat"]["id"]
         api("answerCallbackQuery", callback_query_id=cq["id"])
         data = cq.get("data", "")
         if data.startswith("d:"):
-            answer_date(dt.datetime.strptime(data[2:], "%d.%m.%Y").date())
+            answer_date(chat_id, dt.datetime.strptime(data[2:], "%d.%m.%Y").date())
         return
 
     msg = u.get("message")
-    if not msg or str(msg["chat"]["id"]) != str(sb.CHAT_ID):
-        return  # отвечаем только владельцу
+    if not msg:
+        return
+    chat_id = msg["chat"]["id"]
     text = (msg.get("text") or "").strip()
-    low = text.lower()
-    if low == "сегодня":
-        answer_date(today())
+    low = text.lower().split("@")[0]  # "/id@имя_бота" -> "/id"
+    if low in ("/start", "/menu"):
+        send(chat_id, f"Привет! Я показываю расписание группы {sb.GROUP}.\nВыбери кнопку внизу "
+                      "или напиши дату, например 15.12", MENU)
+    elif low == "/id":
+        send(chat_id, f"ID этого чата: {chat_id}")
+    elif low == "сегодня":
+        answer_date(chat_id, today())
     elif low == "завтра":
-        answer_date(today() + dt.timedelta(days=1))
+        answer_date(chat_id, today() + dt.timedelta(days=1))
     elif low == "послезавтра":
-        answer_date(today() + dt.timedelta(days=2))
+        answer_date(chat_id, today() + dt.timedelta(days=2))
     elif "другая дата" in low:
-        date_picker()
+        date_picker(chat_id)
     elif parse_date(text):
-        answer_date(parse_date(text))
+        answer_date(chat_id, parse_date(text))
     else:
-        send("Выбери кнопку внизу или напиши дату, например 15.12", MENU)
+        send(chat_id, "Выбери кнопку внизу или напиши дату, например 15.12", MENU)
 
 
 def main():
@@ -135,4 +152,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main() 
