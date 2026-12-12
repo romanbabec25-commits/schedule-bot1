@@ -33,8 +33,13 @@ def norm(s: str) -> str:
 
 def pick(select, wanted: str) -> bool:
     """Выбирает пункт в <select> по тексту. False, если такого пункта нет."""
-    for opt in select.locator("option").all_inner_texts():
+    opts = select.locator("option").all_inner_texts()
+    for opt in opts:
         if norm(opt) == norm(wanted):
+            select.select_option(label=opt)
+            return True
+    for opt in opts:
+        if norm(wanted) in norm(opt):
             select.select_option(label=opt)
             return True
     return False
@@ -43,108 +48,4 @@ def pick(select, wanted: str) -> bool:
 LABELS = ["ГРУППА", "ВИД НАГРУЗКИ", "ДИСЦИПЛИНА", "ПРЕПОДАВАТЕЛЬ", "АУДИТОРИЯ"]
 STOP = "(?=\\s*(?:" + "|".join(LABELS) + ")|\\s*$)"
 
-
-def parse(text: str):
-    pairs = []
-    chunks = re.split(r"ПАРА\s*(\d+)", text, flags=re.IGNORECASE)
-    # chunks: [до, номер, текст, номер, текст, ...]
-    for i in range(1, len(chunks) - 1, 2):
-        body = chunks[i + 1]
-        item = {"n": chunks[i]}
-        for key, label in [("kind", "ВИД НАГРУЗКИ"), ("subject", "ДИСЦИПЛИНА"),
-                           ("teacher", "ПРЕПОДАВАТЕЛЬ"), ("room", "АУДИТОРИЯ")]:
-            m = re.search(label + r"\s*(.+?)" + STOP, body, re.IGNORECASE | re.DOTALL)
-            item[key] = re.sub(r"\s+", " ", m.group(1)).strip() if m else "?"
-        if item["subject"] != "?":
-            pairs.append(item)
-    return pairs
-
-
-def fetch(date_str: str):
-    """None — даты ещё нет в списке; [] — пар не нашли; иначе список пар."""
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page()
-        page.set_default_timeout(20000)
-        try:
-            print("Открываю сайт...")
-            page.goto(URL, wait_until="load", timeout=60000)
-            page.wait_for_timeout(2000)
-            page.get_by_text("По группе").first.click()
-            selects = page.locator("select:visible")
-            selects.first.wait_for(timeout=15000)
-            if not pick(selects.nth(0), GROUP):
-                raise RuntimeError(f"Группа {GROUP} не найдена в списке")
-            if not pick(selects.nth(1), date_str):
-                print("Даты нет в списке")
-                return None
-            btn = page.get_by_role("button", name="Выбрать")
-            if btn.count() == 0:
-                btn = page.get_by_text("Выбрать", exact=True)
-            btn.first.click()
-            try:
-                page.wait_for_function(
-                    "document.body.innerText.toUpperCase().includes('ПАРА')",
-                    timeout=15000,
-                )
-            except Exception:
-                print("Карточки пар не появились за 15 секунд")
-            page.wait_for_timeout(1500)
-            text = page.inner_text("body")
-            print("Текст страницы:", text[:1500].replace("\n", " | "))
-            if os.getenv("DEBUG"):
-                page.screenshot(path="debug.png", full_page=True)
-        finally:
-            browser.close()
-    return parse(text)
-
-
-def tg(text: str):
-    r = requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-        data={"chat_id": CHAT_ID, "text": text},
-        timeout=30,
-    )
-    r.raise_for_status()
-
-
-def format_msg(date: dt.date, pairs) -> str:
-    head = f"📅 Расписание на {date:%d.%m.%Y} ({DAYS[date.weekday()]}), {GROUP}\n"
-    lines = []
-    for x in pairs:
-        lines.append(
-            f"\n{x['n']} пара — {x['subject']} ({x['kind']})\n"
-            f"👤 {x['teacher']}\n🚪 {x['room']}"
-        )
-    return head + "".join(lines)
-
-
-def main():
-    if TEST_DATE:
-        tomorrow = dt.datetime.strptime(TEST_DATE, "%d.%m.%Y").date()
-        deadline = time.time()  # тест: одна попытка
-    else:
-        tomorrow = dt.datetime.now(MSK).date() + dt.timedelta(days=1)
-        deadline = time.time() + MAX_HOURS * 3600
-    date_str = f"{tomorrow:%d.%m.%Y}"
-    print("Ищу расписание на", date_str)
-
-    while True:
-        try:
-            pairs = fetch(date_str)
-            if pairs:
-                tg(format_msg(tomorrow, pairs))
-                print("Отправлено")
-                return
-            print(f"{date_str}: расписания пока нет")
-        except Exception as e:
-            print("Ошибка:", e, file=sys.stderr)
-        if time.time() + RETRY_MINUTES * 60 > deadline:
-            tg(f"На {date_str} расписание {GROUP} так и не появилось (или пар нет).")
-            return
-        time.sleep(RETRY_MINUTES * 60)
-
-
-if __name__ == "__main__":
-    main()
  
