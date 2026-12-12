@@ -15,6 +15,8 @@ TOKEN = os.environ["TG_TOKEN"]
 CHAT_ID = os.environ["TG_CHAT_ID"]
 RETRY_MINUTES = int(os.getenv("RETRY_MINUTES", "10"))   # как часто перепроверять
 MAX_HOURS = float(os.getenv("MAX_HOURS", "3"))          # сколько ждать появления расписания
+sys.stdout.reconfigure(line_buffering=True)
+TEST_DATE = os.getenv("TEST_DATE", "").strip()
 MSK = ZoneInfo("Europe/Moscow")
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
 
@@ -43,14 +45,18 @@ def fetch(date_str: str):
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page()
+        page.set_default_timeout(20000)
         try:
-            page.goto(URL, wait_until="networkidle", timeout=60000)
+            print("Открываю сайт...")
+            page.goto(URL, wait_until="load", timeout=60000)
+            page.wait_for_timeout(2000)
             page.get_by_text("По группе").first.click()
             selects = page.locator("select:visible")
             selects.first.wait_for(timeout=15000)
             if not pick(selects.nth(0), GROUP):
                 raise RuntimeError(f"Группа {GROUP} не найдена в списке")
             if not pick(selects.nth(1), date_str):
+                print("Даты нет в списке")
                 return None
             btn = page.get_by_role("button", name="Выбрать")
             if btn.count() == 0:
@@ -59,6 +65,7 @@ def fetch(date_str: str):
             page.wait_for_load_state("networkidle")
             page.wait_for_timeout(2000)
             text = page.inner_text("body")
+            print("Текст страницы (начало):", text[:300].replace("\n", " | "))
             if os.getenv("DEBUG"):
                 page.screenshot(path="debug.png", full_page=True)
         finally:
@@ -91,9 +98,14 @@ def format_msg(date: dt.date, pairs) -> str:
 
 
 def main():
-    tomorrow = dt.datetime.now(MSK).date() + dt.timedelta(days=1)
+    if TEST_DATE:
+        tomorrow = dt.datetime.strptime(TEST_DATE, "%d.%m.%Y").date()
+        deadline = time.time()  # тест: одна попытка
+    else:
+        tomorrow = dt.datetime.now(MSK).date() + dt.timedelta(days=1)
+        deadline = time.time() + MAX_HOURS * 3600
     date_str = f"{tomorrow:%d.%m.%Y}"
-    deadline = time.time() + MAX_HOURS * 3600
+    print("Ищу расписание на", date_str)
 
     while True:
         try:
@@ -113,3 +125,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+ 
