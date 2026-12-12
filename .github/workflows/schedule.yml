@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: "5 7 * * *"
   workflow_dispatch:
+    inputs:
+      test_date:
+        description: "Тест: дата ДД.ММ.ГГГГ (пусто = завтра)"
+        required: false
+        default: ""
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -17,3 +22,4 @@ jobs:
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          TEST_DATE: ${{ github.event.inputs.test_date }} 
