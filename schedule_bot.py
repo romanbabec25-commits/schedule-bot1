@@ -40,6 +40,26 @@ def pick(select, wanted: str) -> bool:
     return False
 
 
+LABELS = ["ГРУППА", "ВИД НАГРУЗКИ", "ДИСЦИПЛИНА", "ПРЕПОДАВАТЕЛЬ", "АУДИТОРИЯ"]
+STOP = "(?=\\s*(?:" + "|".join(LABELS) + ")|\\s*$)"
+
+
+def parse(text: str):
+    pairs = []
+    chunks = re.split(r"ПАРА\s*(\d+)", text, flags=re.IGNORECASE)
+    # chunks: [до, номер, текст, номер, текст, ...]
+    for i in range(1, len(chunks) - 1, 2):
+        body = chunks[i + 1]
+        item = {"n": chunks[i]}
+        for key, label in [("kind", "ВИД НАГРУЗКИ"), ("subject", "ДИСЦИПЛИНА"),
+                           ("teacher", "ПРЕПОДАВАТЕЛЬ"), ("room", "АУДИТОРИЯ")]:
+            m = re.search(label + r"\s*(.+?)" + STOP, body, re.IGNORECASE | re.DOTALL)
+            item[key] = re.sub(r"\s+", " ", m.group(1)).strip() if m else "?"
+        if item["subject"] != "?":
+            pairs.append(item)
+    return pairs
+
+
 def fetch(date_str: str):
     """None — даты ещё нет в списке; [] — пар не нашли; иначе список пар."""
     with sync_playwright() as p:
@@ -62,19 +82,21 @@ def fetch(date_str: str):
             if btn.count() == 0:
                 btn = page.get_by_text("Выбрать", exact=True)
             btn.first.click()
-            page.wait_for_load_state("networkidle")
-            page.wait_for_timeout(2000)
+            try:
+                page.wait_for_function(
+                    "document.body.innerText.toUpperCase().includes('ПАРА')",
+                    timeout=15000,
+                )
+            except Exception:
+                print("Карточки пар не появились за 15 секунд")
+            page.wait_for_timeout(1500)
             text = page.inner_text("body")
-            print("Текст страницы (начало):", text[:300].replace("\n", " | "))
+            print("Текст страницы:", text[:1500].replace("\n", " | "))
             if os.getenv("DEBUG"):
                 page.screenshot(path="debug.png", full_page=True)
         finally:
             browser.close()
-    return [
-        {"n": m[0], "kind": m[2].strip(), "subject": m[3].strip(),
-         "teacher": m[4].strip(), "room": m[5].strip()}
-        for m in PAIR_RE.findall(text)
-    ]
+    return parse(text)
 
 
 def tg(text: str):
