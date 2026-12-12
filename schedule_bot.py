@@ -43,6 +43,7 @@ STOP = "(?=\\s*(?:" + "|".join(LABELS) + ")|\\s*$)"
 
 
 def parse(text: str):
+    """Разбор карточек (мобильная версия сайта)."""
     pairs = []
     chunks = re.split(r"ПАРА\s*(\d+)", text, flags=re.IGNORECASE)
     for i in range(1, len(chunks) - 1, 2):
@@ -54,6 +55,36 @@ def parse(text: str):
             item[key] = re.sub(r"\s+", " ", m.group(1)).strip() if m else "?"
         if item["subject"] != "?":
             pairs.append(item)
+    return pairs
+
+
+def parse_rows(rows):
+    """Разбор таблицы (десктопная версия): rows — список строк из текстов ячеек."""
+    pairs = []
+    idx = {}
+    for r in rows:
+        low = [c.strip().lower() for c in r]
+        if any(c.startswith("дисциплина") for c in low):  # строка-заголовок
+            idx = {}
+            for i, c in enumerate(low):
+                for key, name in [("n", "пара"), ("kind", "вид"), ("subject", "дисциплина"),
+                                  ("teacher", "преподаватель"), ("terr", "территория"),
+                                  ("aud", "аудитория")]:
+                    if c.startswith(name):
+                        idx[key] = i
+            continue
+        if not idx:
+            idx = {"n": 0, "kind": 2, "subject": 3, "teacher": 4, "terr": 5, "aud": 6}
+        if len(r) <= max(idx.values()) or not r[idx["subject"]].strip():
+            continue
+        room = " / ".join(x for x in [r[idx["terr"]].strip(), r[idx["aud"]].strip()] if x)
+        pairs.append({
+            "n": r[idx["n"]].strip(),
+            "kind": r[idx["kind"]].strip(),
+            "subject": r[idx["subject"]].strip(),
+            "teacher": r[idx["teacher"]].strip(),
+            "room": room,
+        })
     return pairs
 
 
@@ -114,7 +145,10 @@ def fetch(date_str: str):
             page.wait_for_timeout(1000)
             text = page.locator("#content").first.inner_text()
             print("Ответ сайта:", text[:1500].replace("\n", " | "))
-            pairs = parse(text)
+            rows = page.locator("#content tr").evaluate_all(
+                "trs => trs.map(tr => Array.from(tr.children).map(c => c.innerText))")
+            pairs = parse_rows(rows) or parse(text)
+            print("Найдено пар:", len(pairs))
             if not pairs and TEST_DATE:
                 debug_dump(page)
         finally:
@@ -130,7 +164,7 @@ def format_msg(date: dt.date, pairs) -> str:
             f"\n{x['n']} пара — {x['subject']} ({x['kind']})\n"
             f"👤 {x['teacher']}\n🚪 {x['room']}"
         )
-    return head + "".join(lines)
+    return head + "\n".join(lines)
 
 
 def main():
