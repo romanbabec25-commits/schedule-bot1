@@ -1,0 +1,115 @@
+"""Бот: берёт расписание ЭКЗ-262 на завтра с 26sst.ru и шлёт его в Telegram."""
+import os
+import re
+import sys
+import time
+import datetime as dt
+from zoneinfo import ZoneInfo
+
+import requests
+from playwright.sync_api import sync_playwright
+
+URL = "http://26sst.ru/ras/"
+GROUP = os.getenv("GROUP", "ЭКЗ-262")
+TOKEN = os.environ["TG_TOKEN"]
+CHAT_ID = os.environ["TG_CHAT_ID"]
+RETRY_MINUTES = int(os.getenv("RETRY_MINUTES", "10"))   # как часто перепроверять
+MAX_HOURS = float(os.getenv("MAX_HOURS", "3"))          # сколько ждать появления расписания
+MSK = ZoneInfo("Europe/Moscow")
+DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+
+PAIR_RE = re.compile(
+    r"ПАРА\s*(\d+)\s*ГРУППА\s*(.+?)\s*ВИД НАГРУЗКИ\s*(.+?)\s*ДИСЦИПЛИНА\s*(.+?)\s*"
+    r"ПРЕПОДАВАТЕЛЬ\s*(.+?)\s*АУДИТОРИЯ\s*(.+?)(?=\s*ПАРА\s*\d+\s*ГРУППА|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def norm(s: str) -> str:
+    return re.sub(r"\s+", " ", s).strip().upper()
+
+
+def pick(select, wanted: str) -> bool:
+    """Выбирает пункт в <select> по тексту. False, если такого пункта нет."""
+    for opt in select.locator("option").all_inner_texts():
+        if norm(opt) == norm(wanted):
+            select.select_option(label=opt)
+            return True
+    return False
+
+
+def fetch(date_str: str):
+    """None — даты ещё нет в списке; [] — пар не нашли; иначе список пар."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        try:
+            page.goto(URL, wait_until="networkidle", timeout=60000)
+            page.get_by_text("По группе").first.click()
+            selects = page.locator("select:visible")
+            selects.first.wait_for(timeout=15000)
+            if not pick(selects.nth(0), GROUP):
+                raise RuntimeError(f"Группа {GROUP} не найдена в списке")
+            if not pick(selects.nth(1), date_str):
+                return None
+            btn = page.get_by_role("button", name="Выбрать")
+            if btn.count() == 0:
+                btn = page.get_by_text("Выбрать", exact=True)
+            btn.first.click()
+            page.wait_for_load_state("networkidle")
+            page.wait_for_timeout(2000)
+            text = page.inner_text("body")
+            if os.getenv("DEBUG"):
+                page.screenshot(path="debug.png", full_page=True)
+        finally:
+            browser.close()
+    return [
+        {"n": m[0], "kind": m[2].strip(), "subject": m[3].strip(),
+         "teacher": m[4].strip(), "room": m[5].strip()}
+        for m in PAIR_RE.findall(text)
+    ]
+
+
+def tg(text: str):
+    r = requests.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+        data={"chat_id": CHAT_ID, "text": text},
+        timeout=30,
+    )
+    r.raise_for_status()
+
+
+def format_msg(date: dt.date, pairs) -> str:
+    head = f"📅 Расписание на {date:%d.%m.%Y} ({DAYS[date.weekday()]}), {GROUP}\n"
+    lines = []
+    for x in pairs:
+        lines.append(
+            f"\n{x['n']} пара — {x['subject']} ({x['kind']})\n"
+            f"👤 {x['teacher']}\n🚪 {x['room']}"
+        )
+    return head + "".join(lines)
+
+
+def main():
+    tomorrow = dt.datetime.now(MSK).date() + dt.timedelta(days=1)
+    date_str = f"{tomorrow:%d.%m.%Y}"
+    deadline = time.time() + MAX_HOURS * 3600
+
+    while True:
+        try:
+            pairs = fetch(date_str)
+            if pairs:
+                tg(format_msg(tomorrow, pairs))
+                print("Отправлено")
+                return
+            print(f"{date_str}: расписания пока нет")
+        except Exception as e:
+            print("Ошибка:", e, file=sys.stderr)
+        if time.time() + RETRY_MINUTES * 60 > deadline:
+            tg(f"На {date_str} расписание {GROUP} так и не появилось (или пар нет).")
+            return
+        time.sleep(RETRY_MINUTES * 60)
+
+
+if __name__ == "__main__":
+    main()
