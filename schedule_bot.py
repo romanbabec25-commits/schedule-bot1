@@ -57,6 +57,38 @@ def parse(text: str):
     return pairs
 
 
+def tg(text: str):
+    r = requests.post(
+        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+        data={"chat_id": CHAT_ID, "text": text},
+        timeout=30,
+    )
+    r.raise_for_status()
+
+
+def tg_file(method: str, field: str, filename: str, data: bytes, caption: str = ""):
+    requests.post(
+        f"https://api.telegram.org/bot{TOKEN}/{method}",
+        data={"chat_id": CHAT_ID, "caption": caption},
+        files={field: (filename, data)},
+        timeout=60,
+    )
+
+
+def debug_dump(page):
+    """Шлёт в Telegram скриншот и HTML страницы (только в тестовом режиме)."""
+    try:
+        tg_file("sendPhoto", "photo", "page.png", page.screenshot(full_page=True),
+                "Так страницу видит скрипт")
+        tg_file("sendDocument", "document", "page.html", page.content().encode("utf-8"),
+                "HTML страницы")
+        selects = page.locator("select").evaluate_all(
+            "els => els.map(e => e.outerHTML.slice(0, 400))")
+        tg("Все select на странице (" + str(len(selects)) + "):\n\n" + "\n\n".join(selects)[:3500])
+    except Exception as e:
+        print("debug_dump не удался:", e, file=sys.stderr)
+
+
 def fetch(date_str: str):
     """None — даты нет в списке; [] — пар не нашли; иначе список пар."""
     with sync_playwright() as p:
@@ -84,6 +116,8 @@ def fetch(date_str: str):
             print("Даты в списке:", [o.strip() for o in opts][:15])
             if not found or not pick(page.locator("select:visible").nth(1), date_str):
                 print("Даты нет в списке")
+                if TEST_DATE:
+                    debug_dump(page)
                 return None
             btn = page.get_by_role("button", name="Выбрать")
             if btn.count() == 0:
@@ -102,15 +136,6 @@ def fetch(date_str: str):
         finally:
             browser.close()
     return parse(text)
-
-
-def tg(text: str):
-    r = requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-        data={"chat_id": CHAT_ID, "text": text},
-        timeout=30,
-    )
-    r.raise_for_status()
 
 
 def format_msg(date: dt.date, pairs) -> str:
@@ -151,4 +176,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main() 
+    main()
