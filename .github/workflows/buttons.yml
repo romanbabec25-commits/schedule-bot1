@@ -1,7 +1,7 @@
 name: buttons
 on:
   schedule:
-    - cron: "*/5 2-18 * * *"
+        - cron: "*/5 * * * *"
   workflow_dispatch:
 concurrency:
   group: buttons
