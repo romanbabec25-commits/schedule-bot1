@@ -82,15 +82,14 @@ def debug_dump(page):
                 "Так страницу видит скрипт")
         tg_file("sendDocument", "document", "page.html", page.content().encode("utf-8"),
                 "HTML страницы")
-        selects = page.locator("select").evaluate_all(
-            "els => els.map(e => e.outerHTML.slice(0, 400))")
-        tg("Все select на странице (" + str(len(selects)) + "):\n\n" + "\n\n".join(selects)[:3500])
     except Exception as e:
         print("debug_dump не удался:", e, file=sys.stderr)
 
 
 def fetch(date_str: str):
-    """None — даты нет в списке; [] — пар не нашли; иначе список пар."""
+    """Возвращает список пар (может быть пустым, если расписания нет)."""
+    d = dt.datetime.strptime(date_str, "%d.%m.%Y")
+    iso = d.strftime("%Y-%m-%d")  # формат для <input type="date">
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page()
@@ -98,44 +97,29 @@ def fetch(date_str: str):
         try:
             print("Открываю сайт...")
             page.goto(URL, wait_until="load", timeout=60000)
-            page.wait_for_timeout(2000)
-            page.get_by_text("По группе").first.click()
-            selects = page.locator("select:visible")
-            selects.first.wait_for(timeout=15000)
-            if not pick(selects.nth(0), GROUP):
+            page.wait_for_selector("#gruppa", state="attached", timeout=20000)
+            if not pick(page.locator("#gruppa"), GROUP):
                 raise RuntimeError(f"Группа {GROUP} не найдена в списке")
-            found = False
-            opts = []
-            for _ in range(10):
-                page.wait_for_timeout(1000)
-                opts = page.locator("select:visible").nth(1).locator("option").all_inner_texts()
-                if any(date_str in o for o in opts):
-                    found = True
-                    break
-            print("Селектов на странице:", page.locator("select:visible").count())
-            print("Даты в списке:", [o.strip() for o in opts][:15])
-            if not found or not pick(page.locator("select:visible").nth(1), date_str):
-                print("Даты нет в списке")
-                if TEST_DATE:
-                    debug_dump(page)
-                return None
-            btn = page.get_by_role("button", name="Выбрать")
-            if btn.count() == 0:
-                btn = page.get_by_text("Выбрать", exact=True)
-            btn.first.click()
+            page.fill("#calendar", iso)
+            print("Выбрал группу и дату:", GROUP, iso)
+            page.locator("#myForm input[type=submit]").click()
             try:
                 page.wait_for_function(
-                    "document.body.innerText.toUpperCase().includes('ПАРА')",
+                    "document.querySelector('#content') && "
+                    "document.querySelector('#content').innerText.trim().length > 0",
                     timeout=15000,
                 )
             except Exception:
-                print("Карточки пар не появились за 15 секунд")
-            page.wait_for_timeout(1500)
-            text = page.inner_text("body")
-            print("Текст страницы:", text[:1500].replace("\n", " | "))
+                print("Ответ сайта не появился за 15 секунд")
+            page.wait_for_timeout(1000)
+            text = page.locator("#content").first.inner_text()
+            print("Ответ сайта:", text[:1500].replace("\n", " | "))
+            pairs = parse(text)
+            if not pairs and TEST_DATE:
+                debug_dump(page)
         finally:
             browser.close()
-    return parse(text)
+    return pairs
 
 
 def format_msg(date: dt.date, pairs) -> str:
@@ -176,4 +160,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main() 
