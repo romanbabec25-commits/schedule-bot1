@@ -1,15 +1,18 @@
 name: buttons
 on:
   schedule:
-        - cron: "*/5 * * * *"
+    - cron: "*/15 2-18 * * *"
   workflow_dispatch:
 concurrency:
   group: buttons
   cancel-in-progress: false
+permissions:
+  contents: read
+  actions: write
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,3 +24,13 @@ jobs:
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          RUN_SECONDS: "600"
+      - name: Start next run
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          h=$((10#$(TZ=Europe/Moscow date +%H)))
+          if [ "$h" -ge 5 ] && [ "$h" -lt 22 ]; then
+            gh workflow run buttons.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+          fi 
