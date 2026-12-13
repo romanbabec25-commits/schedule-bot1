@@ -35,7 +35,9 @@ def main():
         by_group.setdefault(g, []).append(cid)
     seen = store.load_seen()
     today = dt.datetime.now(sb.MSK).date()
-    days = [today + dt.timedelta(days=i) for i in range(LOOKAHEAD + 1)]
+    hour = dt.datetime.now(sb.MSK).hour
+    look = min(LOOKAHEAD, 3) if 8 <= hour < 12 else LOOKAHEAD  # в «горячие» часы смотрим ближние дни
+    days = [today + dt.timedelta(days=i) for i in range(look + 1)]
     days = [d for d in days if d.weekday() != 6]  # воскресенье пропускаем
     print("Группы:", sorted(by_group), "Даты:", [f"{d:%d.%m}" for d in days])
 
@@ -70,4 +72,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main() 
