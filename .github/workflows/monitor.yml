@@ -1,0 +1,41 @@
+name: monitor
+on:
+  schedule:
+    - cron: "*/30 3-18 * * *"
+  workflow_dispatch:
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Restore users
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: users-none
+          restore-keys: users-
+      - name: Restore seen
+        uses: actions/cache/restore@v4
+        with:
+          path: seen
+          key: seen-none
+          restore-keys: seen-
+      - run: pip install -r requirements.txt && playwright install --with-deps chromium
+      - run: python monitor.py
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      - name: Save seen
+        if: always() && hashFiles('seen.flag') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: seen
+          key: seen-${{ github.run_id }}-${{ github.run_attempt }}
