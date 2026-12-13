@@ -19,12 +19,24 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - name: Restore users
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: users-none
+          restore-keys: users-
       - run: pip install -r requirements.txt && playwright install --with-deps chromium
       - run: python bot_poll.py
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           RUN_SECONDS: "600"
+      - name: Save users
+        if: always() && hashFiles('changed.flag') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: users-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Start next run
         if: success()
         env:
