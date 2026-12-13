@@ -1,7 +1,5 @@
 name: schedule
 on:
-  schedule:
-    - cron: "5 7 * * *"
   workflow_dispatch:
     inputs:
       test_date:
