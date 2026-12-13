@@ -1,5 +1,4 @@
-"""Кнопки в Telegram: Сегодня / Завтра / Послезавтра / любая дата.
-Отвечает всем, кто написал боту. Запускается из GitHub Actions каждые 5 минут."""
+"""Кнопки в Telegram. Каждый пользователь выбирает свою группу при первом запуске."""
 import os
 import re
 import sys
@@ -8,7 +7,8 @@ import datetime as dt
 
 import requests
 
-import schedule_bot as sb  # берём fetch / format_msg / токен оттуда
+import schedule_bot as sb
+import store
 
 API = f"https://api.telegram.org/bot{sb.TOKEN}/"
 RUN_SECONDS = int(os.getenv("RUN_SECONDS", "270"))
@@ -17,12 +17,14 @@ WD = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 MENU = {
     "keyboard": [
         [{"text": "Сегодня"}, {"text": "Завтра"}, {"text": "Послезавтра"}],
-        [{"text": "📆 Другая дата"}],
+        [{"text": "📆 Другая дата"}, {"text": "⚙️ Сменить группу"}],
     ],
     "resize_keyboard": True,
 }
 
-_cache = {}  # дата -> (время, пары): чтобы не гонять браузер для одной и той же даты
+users = store.load()      # chat_id (строкой) -> {"group": ..., "state": ...}
+_cache = {}               # (группа, дата) -> (время, пары)
+_groups = {"t": 0, "list": []}
 
 
 def api(method: str, **params):
@@ -41,26 +43,92 @@ def today() -> dt.date:
     return dt.datetime.now(sb.MSK).date()
 
 
-def get_pairs(d: dt.date):
-    key = f"{d:%d.%m.%Y}"
-    hit = _cache.get(key)
+# ---------- группы и пользователи ----------
+
+def groups():
+    if not _groups["list"] or time.time() - _groups["t"] > 1800:
+        try:
+            _groups["list"] = sb.get_groups()
+            _groups["t"] = time.time()
+        except Exception as e:
+            print("Не удалось получить список групп:", e, file=sys.stderr)
+    return _groups["list"]
+
+
+def key(s: str) -> str:
+    return re.sub(r"[^0-9A-ZА-ЯЁ]", "", s.upper())
+
+
+def find_groups(text: str):
+    k = key(text)
+    if not k:
+        return []
+    lst = groups()
+    exact = [g for g in lst if key(g) == k]
+    if exact:
+        return exact[:1]
+    return [g for g in lst if k in key(g)][:8]
+
+
+def user(chat_id) -> dict:
+    return users.setdefault(str(chat_id), {})
+
+
+def set_group(chat_id, g: str):
+    u = user(chat_id)
+    u["group"] = g
+    u.pop("state", None)
+    store.save(users)
+    send(chat_id, f"Готово! Твоя группа: {g}\nТеперь выбери кнопку внизу.", MENU)
+
+
+def ask_group(chat_id):
+    u = user(chat_id)
+    u["state"] = "await_group"
+    store.save(users)
+    send(chat_id, "Напиши название своей группы, например ЭКЗ-262")
+
+
+def group_input(chat_id, text: str):
+    found = find_groups(text)
+    if len(found) == 1:
+        set_group(chat_id, found[0])
+    elif found:
+        rows = [[{"text": g, "callback_data": f"g:{g}"}] for g in found]
+        send(chat_id, "Уточни группу:", {"inline_keyboard": rows})
+    elif not groups():
+        send(chat_id, "Не получилось загрузить список групп, попробуй чуть позже.")
+    else:
+        send(chat_id, "Не нашёл такую группу. Напиши как на сайте, например: "
+                      + ", ".join(groups()[:5]))
+
+
+# ---------- расписание ----------
+
+def get_pairs(group: str, d: dt.date):
+    k = (group, f"{d:%d.%m.%Y}")
+    hit = _cache.get(k)
     if hit and time.time() - hit[0] < 120:
         return hit[1]
-    pairs = sb.fetch(key)
-    _cache[key] = (time.time(), pairs)
+    pairs = sb.fetch(k[1], group)
+    _cache[k] = (time.time(), pairs)
     return pairs
 
 
 def answer_date(chat_id, d: dt.date):
-    send(chat_id, f"⏳ Ищу расписание на {d:%d.%m.%Y}...")
+    group = user(chat_id).get("group")
+    if not group:
+        ask_group(chat_id)
+        return
+    send(chat_id, f"⏳ Ищу расписание {group} на {d:%d.%m.%Y}...")
     try:
-        pairs = get_pairs(d)
+        pairs = get_pairs(group, d)
     except Exception as e:
         print("Ошибка fetch:", e, file=sys.stderr)
         send(chat_id, "Не получилось открыть сайт расписания, попробуй ещё раз чуть позже.", MENU)
         return
     if pairs:
-        send(chat_id, sb.format_msg(d, pairs), MENU)
+        send(chat_id, sb.format_msg(d, pairs, group), MENU)
     else:
         send(chat_id, f"На {d:%d.%m.%Y} пар не найдено (или расписание ещё не выложено).", MENU)
 
@@ -93,6 +161,8 @@ def parse_date(text: str):
         return None
 
 
+# ---------- обработка сообщений ----------
+
 def handle(u: dict):
     cq = u.get("callback_query")
     if cq:
@@ -101,6 +171,10 @@ def handle(u: dict):
         data = cq.get("data", "")
         if data.startswith("d:"):
             answer_date(chat_id, dt.datetime.strptime(data[2:], "%d.%m.%Y").date())
+        elif data.startswith("g:"):
+            found = find_groups(data[2:])
+            if found:
+                set_group(chat_id, found[0])
         return
 
     msg = u.get("message")
@@ -109,11 +183,24 @@ def handle(u: dict):
     chat_id = msg["chat"]["id"]
     text = (msg.get("text") or "").strip()
     low = text.lower().split("@")[0]  # "/id@имя_бота" -> "/id"
+    usr = user(chat_id)
+    has_group = bool(usr.get("group"))
+    awaiting = usr.get("state") == "await_group"
+
     if low in ("/start", "/menu"):
-        send(chat_id, f"Привет! Я показываю расписание группы {sb.GROUP}.\nВыбери кнопку внизу "
-                      "или напиши дату, например 15.12", MENU)
+        if has_group:
+            send(chat_id, f"Твоя группа: {usr['group']}\nВыбери кнопку внизу или напиши дату, "
+                          "например 15.12", MENU)
+        else:
+            ask_group(chat_id)
     elif low == "/id":
         send(chat_id, f"ID этого чата: {chat_id}")
+    elif "сменить группу" in low or low == "/group":
+        ask_group(chat_id)
+    elif awaiting:
+        group_input(chat_id, text)
+    elif not has_group:
+        ask_group(chat_id)
     elif low == "сегодня":
         answer_date(chat_id, today())
     elif low == "завтра":
@@ -152,4 +239,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main() 
+    main()
