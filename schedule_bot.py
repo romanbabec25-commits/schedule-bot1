@@ -1,4 +1,4 @@
-"""Бот: берёт расписание ЭКЗ-262 на завтра с 26sst.ru и шлёт его в Telegram."""
+"""Утренняя рассылка: расписание на завтра для каждого зарегистрированного пользователя."""
 import os
 import re
 import sys
@@ -9,10 +9,13 @@ from zoneinfo import ZoneInfo
 import requests
 from playwright.sync_api import sync_playwright
 
+import store
+
 URL = "http://26sst.ru/ras/"
-GROUP = os.getenv("GROUP", "ЭКЗ-262")
+GROUP = os.getenv("GROUP", "ЭКЗ-262")  # группа по умолчанию (для владельца без регистрации)
 TOKEN = os.environ["TG_TOKEN"]
-CHAT_ID = os.environ["TG_CHAT_ID"]
+CHAT_IDS = [c.strip() for c in os.environ["TG_CHAT_ID"].split(",") if c.strip()]
+CHAT_ID = CHAT_IDS[0]
 RETRY_MINUTES = int(os.getenv("RETRY_MINUTES", "10"))
 MAX_HOURS = float(os.getenv("MAX_HOURS", "3"))
 sys.stdout.reconfigure(line_buffering=True)
@@ -88,13 +91,18 @@ def parse_rows(rows):
     return pairs
 
 
-def tg(text: str):
-    r = requests.post(
-        f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-        data={"chat_id": CHAT_ID, "text": text},
-        timeout=30,
-    )
-    r.raise_for_status()
+def tg(text: str, chat_id=None):
+    targets = [chat_id] if chat_id else CHAT_IDS
+    for cid in targets:
+        try:
+            r = requests.post(
+                f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                data={"chat_id": cid, "text": text},
+                timeout=30,
+            )
+            r.raise_for_status()
+        except Exception as e:
+            print("Не отправилось в", cid, e, file=sys.stderr)
 
 
 def tg_file(method: str, field: str, filename: str, data: bytes, caption: str = ""):
@@ -117,8 +125,24 @@ def debug_dump(page):
         print("debug_dump не удался:", e, file=sys.stderr)
 
 
-def fetch(date_str: str):
+def get_groups():
+    """Список всех групп с сайта."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        page.set_default_timeout(20000)
+        try:
+            page.goto(URL, wait_until="load", timeout=60000)
+            page.wait_for_selector("#gruppa", state="attached", timeout=20000)
+            names = page.locator("#gruppa option").all_inner_texts()
+        finally:
+            browser.close()
+    return [n.strip() for n in names if n.strip()]
+
+
+def fetch(date_str: str, group: str = None):
     """Возвращает список пар (может быть пустым, если расписания нет)."""
+    group = group or GROUP
     d = dt.datetime.strptime(date_str, "%d.%m.%Y")
     iso = d.strftime("%Y-%m-%d")  # формат для <input type="date">
     with sync_playwright() as p:
@@ -129,10 +153,10 @@ def fetch(date_str: str):
             print("Открываю сайт...")
             page.goto(URL, wait_until="load", timeout=60000)
             page.wait_for_selector("#gruppa", state="attached", timeout=20000)
-            if not pick(page.locator("#gruppa"), GROUP):
-                raise RuntimeError(f"Группа {GROUP} не найдена в списке")
+            if not pick(page.locator("#gruppa"), group):
+                raise RuntimeError(f"Группа {group} не найдена в списке")
             page.fill("#calendar", iso)
-            print("Выбрал группу и дату:", GROUP, iso)
+            print("Выбрал группу и дату:", group, iso)
             page.locator("#myForm input[type=submit]").click()
             try:
                 page.wait_for_function(
@@ -156,8 +180,8 @@ def fetch(date_str: str):
     return pairs
 
 
-def format_msg(date: dt.date, pairs) -> str:
-    head = f"📅 Расписание на {date:%d.%m.%Y} ({DAYS[date.weekday()]}), {GROUP}\n"
+def format_msg(date: dt.date, pairs, group: str = None) -> str:
+    head = f"📅 Расписание на {date:%d.%m.%Y} ({DAYS[date.weekday()]}), {group or GROUP}\n"
     lines = []
     for x in pairs:
         lines.append(
@@ -167,28 +191,56 @@ def format_msg(date: dt.date, pairs) -> str:
     return head + "\n".join(lines)
 
 
+def recipients():
+    """chat_id -> группа. Владелец (TG_CHAT_ID) получает рассылку всегда."""
+    users = store.load()
+    res = {cid: GROUP for cid in CHAT_IDS}
+    for cid, u in users.items():
+        if u.get("group") and (cid in res or not TEST_DATE):
+            res[cid] = u["group"]
+    return res
+
+
 def main():
     if TEST_DATE:
         tomorrow = dt.datetime.strptime(TEST_DATE, "%d.%m.%Y").date()
         deadline = time.time()
     else:
         tomorrow = dt.datetime.now(MSK).date() + dt.timedelta(days=1)
+        if tomorrow.weekday() == 6:
+            print("Завтра воскресенье, рассылку пропускаю")
+            return
         deadline = time.time() + MAX_HOURS * 3600
     date_str = f"{tomorrow:%d.%m.%Y}"
     print("Ищу расписание на", date_str)
 
+    by_group = {}
+    for cid, g in recipients().items():
+        by_group.setdefault(g, []).append(cid)
+    pending = set(by_group)
+    print("Группы:", sorted(pending))
+
     while True:
-        try:
-            pairs = fetch(date_str)
+        for g in sorted(pending):
+            try:
+                pairs = fetch(date_str, g)
+            except Exception as e:
+                print("Ошибка", g, e, file=sys.stderr)
+                continue
             if pairs:
-                tg(format_msg(tomorrow, pairs))
-                print("Отправлено")
-                return
-            print(f"{date_str}: расписания пока нет")
-        except Exception as e:
-            print("Ошибка:", e, file=sys.stderr)
+                msg = format_msg(tomorrow, pairs, g)
+                for cid in by_group[g]:
+                    tg(msg, cid)
+                pending.discard(g)
+                print("Отправлено:", g)
+            else:
+                print(f"{g}: расписания пока нет")
+        if not pending:
+            return
         if time.time() + RETRY_MINUTES * 60 > deadline:
-            tg(f"На {date_str} расписание {GROUP} так и не появилось (или пар нет).")
+            for g in pending:
+                for cid in by_group[g]:
+                    tg(f"На {date_str} расписание {g} так и не появилось (или пар нет).", cid)
             return
         time.sleep(RETRY_MINUTES * 60)
 
