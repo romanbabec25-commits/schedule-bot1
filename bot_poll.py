@@ -18,6 +18,7 @@ MENU = {
     "keyboard": [
         [{"text": "Сегодня"}, {"text": "Завтра"}, {"text": "Послезавтра"}],
         [{"text": "📆 Другая дата"}, {"text": "⚙️ Сменить группу"}],
+        [{"text": "🔔 Уведомления"}],
     ],
     "resize_keyboard": True,
 }
@@ -201,6 +202,11 @@ def handle(u: dict):
         group_input(chat_id, text)
     elif not has_group:
         ask_group(chat_id)
+    elif "уведомления" in low or low == "/notify":
+        usr["notify"] = not usr.get("notify", True)
+        store.save(users)
+        state = "включены" if usr["notify"] else "выключены"
+        send(chat_id, f"Уведомления о новом и изменённом расписании {state}.", MENU)
     elif low == "сегодня":
         answer_date(chat_id, today())
     elif low == "завтра":
@@ -239,4 +245,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main() 
